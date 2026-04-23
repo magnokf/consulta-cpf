@@ -236,9 +236,7 @@ func (c *serproClient) consultaCPF(ctx context.Context, userCPF string, body []b
 	if err != nil {
 		return 0, nil, err
 	}
-	defer resp.Body.Close()
-
-	responseBody, err := io.ReadAll(resp.Body)
+	responseBody, err := readAndClose(resp.Body)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -268,9 +266,7 @@ func (c *serproClient) getAccessToken(ctx context.Context) (tokenResponse, error
 	if err != nil {
 		return tokenResponse{}, err
 	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
+	body, err := readAndClose(resp.Body)
 	if err != nil {
 		return tokenResponse{}, err
 	}
@@ -376,4 +372,19 @@ func cpfDigit(base string, weight int) int {
 		return 0
 	}
 	return mod
+}
+
+func readAndClose(body io.ReadCloser) ([]byte, error) {
+	data, readErr := io.ReadAll(body)
+	closeErr := body.Close()
+	if readErr != nil && closeErr != nil {
+		return nil, errors.Join(readErr, closeErr)
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return data, nil
 }
