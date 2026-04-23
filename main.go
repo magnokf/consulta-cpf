@@ -39,13 +39,17 @@ type server struct {
 	client *serproClient
 }
 
-type serproClient struct {
+type serproConfig struct {
 	httpClient       *http.Client
 	tokenURL         string
 	consultaURL      string
 	clientID         string
 	clientSecret     string
 	expirationWindow time.Duration
+}
+
+type serproClient struct {
+	cfg serproConfig
 
 	mu          sync.Mutex
 	cachedToken tokenResponse
@@ -168,23 +172,23 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func loadConfig() (serproClient, error) {
+func loadConfig() (serproConfig, error) {
 	baseURL := strings.TrimRight(envOrDefault("SERPRO_BASE_URL", "https://h-apigateway.conectagov.np.estaleiro.serpro.gov.br"), "/")
 	clientID := strings.TrimSpace(os.Getenv("SERPRO_CLIENT_ID"))
 	clientSecret := strings.TrimSpace(os.Getenv("SERPRO_CLIENT_SECRET"))
 
 	if clientID == "" {
-		return serproClient{}, errors.New("SERPRO_CLIENT_ID is required")
+		return serproConfig{}, errors.New("SERPRO_CLIENT_ID is required")
 	}
 	if clientSecret == "" {
-		return serproClient{}, errors.New("SERPRO_CLIENT_SECRET is required")
+		return serproConfig{}, errors.New("SERPRO_CLIENT_SECRET is required")
 	}
 
 	timeout := 30 * time.Second
 	if raw := strings.TrimSpace(os.Getenv("HTTP_TIMEOUT")); raw != "" {
 		parsed, err := time.ParseDuration(raw)
 		if err != nil {
-			return serproClient{}, fmt.Errorf("invalid HTTP_TIMEOUT: %w", err)
+			return serproConfig{}, fmt.Errorf("invalid HTTP_TIMEOUT: %w", err)
 		}
 		timeout = parsed
 	}
@@ -193,12 +197,12 @@ func loadConfig() (serproClient, error) {
 	if raw := strings.TrimSpace(os.Getenv("TOKEN_EXPIRATION_WINDOW")); raw != "" {
 		parsed, err := time.ParseDuration(raw)
 		if err != nil {
-			return serproClient{}, fmt.Errorf("invalid TOKEN_EXPIRATION_WINDOW: %w", err)
+			return serproConfig{}, fmt.Errorf("invalid TOKEN_EXPIRATION_WINDOW: %w", err)
 		}
 		expirationWindow = parsed
 	}
 
-	return serproClient{
+	return serproConfig{
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
@@ -210,8 +214,8 @@ func loadConfig() (serproClient, error) {
 	}, nil
 }
 
-func newSerproClient(cfg serproClient) *serproClient {
-	return &cfg
+func newSerproClient(cfg serproConfig) *serproClient {
+	return &serproClient{cfg: cfg}
 }
 
 func (c *serproClient) consultaCPF(ctx context.Context, userCPF string, body []byte) (int, []byte, error) {
@@ -220,7 +224,7 @@ func (c *serproClient) consultaCPF(ctx context.Context, userCPF string, body []b
 		return 0, nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.consultaURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.consultaURL, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}
@@ -228,7 +232,7 @@ func (c *serproClient) consultaCPF(ctx context.Context, userCPF string, body []b
 	req.Header.Set("x-cpf-usuario", userCPF)
 	req.Header.Set("Authorization", token.TokenType+" "+token.AccessToken)
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.cfg.httpClient.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -246,21 +250,21 @@ func (c *serproClient) getAccessToken(ctx context.Context) (tokenResponse, error
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if c.cachedToken.AccessToken != "" && time.Now().Before(c.tokenExpiry.Add(-c.expirationWindow)) {
+	if c.cachedToken.AccessToken != "" && time.Now().Before(c.tokenExpiry.Add(-c.cfg.expirationWindow)) {
 		return c.cachedToken, nil
 	}
 
 	form := url.Values{}
 	form.Set("grant_type", "client_credentials")
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenURL, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return tokenResponse{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.clientID+":"+c.clientSecret)))
+	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.cfg.clientID+":"+c.cfg.clientSecret)))
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.cfg.httpClient.Do(req)
 	if err != nil {
 		return tokenResponse{}, err
 	}
